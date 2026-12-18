@@ -7,6 +7,7 @@ $ErrorActionPreference = "Stop"
 $InstallRoot = Join-Path $env:RUNNER_TEMP ("searxng smoke with spaces " + [guid]::NewGuid().ToString("N"))
 $InstallerFolder = Join-Path $env:RUNNER_TEMP ("downloaded installer " + [guid]::NewGuid().ToString("N"))
 $PreviousCI = $env:CI
+$PreviousPath = $env:Path
 $env:CI = "true"
 
 function Invoke-Launcher {
@@ -73,6 +74,8 @@ function Invoke-Bootstrap {
 }
 
 try {
+    # The extended PR and release gates exercise the downloaded CMD without Git.
+    if ($Extended) { & (Join-Path $PSScriptRoot "use-gitless-path.ps1") -RuntimePython $RuntimePython }
     if ($Ref -notmatch '^[0-9a-fA-F]{40}$') { throw "Smoke tests require an immutable Git SHA." }
     New-Item -ItemType Directory -Force -Path $InstallerFolder | Out-Null
 
@@ -167,6 +170,7 @@ try {
     Write-Host "PASS GitHub bootstrap smoke: $Ref"
 } finally {
     $env:CI = $PreviousCI
+    $env:Path = $PreviousPath
     if ([IO.File]::Exists((Join-Path $InstallRoot "scripts\stop.ps1"))) {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $InstallRoot "scripts\stop.ps1") -Root $InstallRoot
     }

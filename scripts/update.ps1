@@ -60,6 +60,10 @@ try {
         throw "The extracted SearXNG source is incomplete."
     }
 
+    # Prepare the new source before replacing the working installation.
+    & $Python (Join-Path $ScriptRoot "patch_git_version.py") $Staging
+    if ($LASTEXITCODE -ne 0) { throw "Failed to prepare SearXNG version information." }
+
     if ([System.IO.Directory]::Exists($Repo)) {
         Move-Item -LiteralPath $Repo -Destination $Backup
         $SourceMovedToBackup = $true
