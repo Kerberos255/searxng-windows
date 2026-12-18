@@ -112,6 +112,10 @@ if (!(Test-Path -LiteralPath $Python -PathType Leaf)) {
     }
 }
 
+# setup.py imports searx.version while preparing editable metadata.
+& $Python (Join-Path $ScriptRoot "patch_git_version.py") $Repo
+if ($LASTEXITCODE -ne 0) { throw "Failed to prepare SearXNG version information." }
+
 & $Python -m pip install -U pip setuptools wheel
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to upgrade pip, setuptools, and wheel."

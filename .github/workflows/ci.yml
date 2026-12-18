@@ -90,6 +90,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $Root = Join-Path $env:RUNNER_TEMP "searxng install with spaces"
+          .\tests\use-gitless-path.ps1 -RuntimePython (Get-Command python).Source
           try {
             .\scripts\install.ps1 -Root $Root -RuntimePython (Get-Command python).Source
             if ($LASTEXITCODE -ne 0) { throw "Initial install failed: $LASTEXITCODE" }
