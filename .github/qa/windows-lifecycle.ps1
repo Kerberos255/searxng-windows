@@ -261,7 +261,23 @@ exit 29
     Write-Host 'PASS failure after managed-service stop and real file swap; both services restored with configs preserved.'
     Launcher 'stop'
     Wait-Closed
-    if((Update-Process 'update') -ne 0 -or (Test-Path -LiteralPath $markerSource) -or (Test-Path -LiteralPath $markerVenv)) {
+    $updated=Update-Process 'update'
+    $SourceMarkerRemains=Test-Path -LiteralPath $markerSource
+    $VenvMarkerRemains=Test-Path -LiteralPath $markerVenv
+    $JournalRemains=Test-Path -LiteralPath (Join-Path $Install '.searxng-transaction')
+    Write-Host "QA update exit=$updated sourceMarker=$SourceMarkerRemains venvMarker=$VenvMarkerRemains transaction=$JournalRemains"
+    if($updated -ne 0 -or $SourceMarkerRemains -or $VenvMarkerRemains -or $JournalRemains) {
+        # Extract only error diagnostics from the clean hosted fixture, not raw logs.
+        $lines=@(Get-Content -LiteralPath (Join-Path $Stage 'update.err') -Tail 32)
+        $lines+=@(Get-Content -LiteralPath (Join-Path $Stage 'update.out') -Tail 6)
+        foreach($line in $lines) {
+            if($line -match '(?i)install(ation)? failed|[a-z]+Error:|access is denied|winerror|cannot (create|find)|returned non-zero|previous source' -and
+               $line -notmatch '(?i)authorization|bearer|api[_-]?key|secret|token') {
+                $redacted=$line.Replace($Stage,'<qa>').Replace($RuntimePython,'<python>')
+                $redacted=$redacted -replace '(?i)[A-Z]:[\\/][^\s''"]+','<runner-path>'
+                Write-Host ('QA diagnostic: '+$redacted.Substring(0,[Math]::Min($redacted.Length,240)))
+            }
+        }
         throw 'Normal update did not install fresh source and venv.'
     }
     Exact-Configs
