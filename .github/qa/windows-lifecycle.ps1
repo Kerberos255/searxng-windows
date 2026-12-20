@@ -111,12 +111,31 @@ function Exact-Configs {
 function Update-Process([string]$Name) {
     $args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+
         (Join-Path $Install 'scripts\update.ps1')+'" -Root "'+$Install+'" -RuntimePython "'+$RuntimePython+'"'
-    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $args -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $Stage ($Name+'.out')) -RedirectStandardError (Join-Path $Stage ($Name+'.err'))
-    if(!$p.WaitForExit(240000)) {
-        Stop-Process -Id $p.Id -ErrorAction SilentlyContinue
-        throw 'QA updater timed out'
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $info.Arguments = $args
+    $info.WorkingDirectory = $Install
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($info)
+    try {
+        $stdout = $p.StandardOutput.ReadToEndAsync()
+        $stderr = $p.StandardError.ReadToEndAsync()
+        if(!$p.WaitForExit(240000)) {
+            $p.Kill()
+            throw 'QA updater timed out'
+        }
+        $code = $p.ExitCode
+        if(!$stdout.Wait(12000) -or !$stderr.Wait(12000)) { throw 'Updater stream did not close' }
+        [IO.File]::WriteAllText((Join-Path $Stage ($Name+'.out')),$stdout.GetAwaiter().GetResult(),$Utf8)
+        [IO.File]::WriteAllText((Join-Path $Stage ($Name+'.err')),$stderr.GetAwaiter().GetResult(),$Utf8)
+        if($null -eq $code) { throw 'Updater did not return a numeric process exit code' }
+        return [int]$code
+    } finally {
+        $p.Dispose()
     }
-    return $p.ExitCode
 }
 
 & git -C $Repo merge-base --is-ancestor $ExpectedSource HEAD
