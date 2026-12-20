@@ -109,32 +109,35 @@ function Exact-Configs {
     }
 }
 function Update-Process([string]$Name) {
-    $args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+
-        (Join-Path $Install 'scripts\update.ps1')+'" -Root "'+$Install+'" -RuntimePython "'+$RuntimePython+'"'
-    $info = [Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $info.Arguments = $args
-    $info.WorkingDirectory = $Install
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    $p = [Diagnostics.Process]::Start($info)
+    $Entry = Join-Path $Install 'scripts\update.ps1'
+    $WorkDir = $Install
+    $OutFile = Join-Path $Stage ($Name+'.out')
+    $ErrFile = Join-Path $Stage ($Name+'.err')
+    $PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    foreach($Path in $PowerShell,$Entry,$WorkDir,$RuntimePython,$OutFile,$ErrFile) {
+        if (![IO.Path]::IsPathRooted($Path) -or $Path -match '[%&|^<>!"\r\n]') { throw 'Unsafe fixture command path' }
+    }
+    # Redirect via disk files, not pipes that restarted server descendants can keep open.
+    $Command = '"' + $PowerShell + '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $Entry +
+        '" -Root "' + $WorkDir + '" -RuntimePython "' + $RuntimePython + '" 1>"' + $OutFile + '" 2>"' + $ErrFile + '"'
+    $Info = [Diagnostics.ProcessStartInfo]::new()
+    $Info.FileName = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    $Info.Arguments = '/d /s /c "' + $Command + '"'
+    $Info.WorkingDirectory = $WorkDir
+    $Info.UseShellExecute = $false
+    $Info.CreateNoWindow = $true
+    $Process = [Diagnostics.Process]::Start($Info)
     try {
-        $stdout = $p.StandardOutput.ReadToEndAsync()
-        $stderr = $p.StandardError.ReadToEndAsync()
-        if(!$p.WaitForExit(240000)) {
-            $p.Kill()
-            throw 'QA updater timed out'
+        if (!$Process.WaitForExit(240000)) {
+            $Process.Kill()
+            throw 'Updater timed out.'
         }
-        $code = $p.ExitCode
-        if(!$stdout.Wait(12000) -or !$stderr.Wait(12000)) { throw 'Updater stream did not close' }
-        [IO.File]::WriteAllText((Join-Path $Stage ($Name+'.out')),$stdout.GetAwaiter().GetResult(),$Utf8)
-        [IO.File]::WriteAllText((Join-Path $Stage ($Name+'.err')),$stderr.GetAwaiter().GetResult(),$Utf8)
-        if($null -eq $code) { throw 'Updater did not return a numeric process exit code' }
-        return [int]$code
+        # The cmd bridge returns the updater's numeric exit code as its last command.
+        $ExitCode = $Process.ExitCode
+        if ($null -eq $ExitCode) { throw 'Updater did not return a numeric exit code.' }
+        return [int]$ExitCode
     } finally {
-        $p.Dispose()
+        $Process.Dispose()
     }
 }
 
