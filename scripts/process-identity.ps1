@@ -234,16 +234,35 @@ function Test-SearxngProcessIdentity($Current, $Target) {
         $Current.ParentProcessId -eq $Target.ParentProcessId)
 }
 
+function Wait-SearxngTargetRetired($Target) {
+    # An interpreter redirector or runner may be exiting naturally after its
+    # child stops. CIM can still show the PID with incomplete identity fields.
+    # Only an absent PID or a demonstrably new creation time proves retirement.
+    $Timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $Current = Get-CimInstance Win32_Process -Filter "ProcessId = $([int]$Target.ProcessId)" -ErrorAction Stop
+        if (!$Current) { return $true }
+        if ($Current.CreationDate -and $Target.CreationDate -and
+            $Current.CreationDate -ne $Target.CreationDate) { return $true }
+        if ($Timer.ElapsedMilliseconds -ge 1000) { return $false }
+        Start-Sleep -Milliseconds 50
+    } while ($true)
+}
+
 function Stop-SearxngOwnedProcess {
     param([Parameter(Mandatory)]$Target)
     $Id = [int]$Target.ProcessId
     if ($Id -eq $PID -or $Id -lt 1) { return $false }
     $Current = Get-CimInstance Win32_Process -Filter "ProcessId = $Id" -ErrorAction Stop
     if (!$Current) { return $true }
-    if (!(Test-SearxngProcessIdentity $Current $Target)) { return $false }
-    try { Stop-SearxngPinnedProcess $Current }
+    if (!(Test-SearxngProcessIdentity $Current $Target)) {
+        return (Wait-SearxngTargetRetired $Target)
+    }
+    try { $Stopped = Stop-SearxngPinnedProcess $Current }
     catch {
-        if (!(Get-CimInstance Win32_Process -Filter "ProcessId = $Id" -ErrorAction Stop)) { return $true }
+        if (Wait-SearxngTargetRetired $Target) { return $true }
         throw
     }
+    if ($Stopped) { return $true }
+    return (Wait-SearxngTargetRetired $Target)
 }
