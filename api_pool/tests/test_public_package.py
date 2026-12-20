@@ -1,5 +1,6 @@
 """Public package safety and configuration tests."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -42,7 +43,7 @@ class TestPublicConfiguration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             env_path = Path(temp_dir) / "api-pool.env"
             env_path.write_text(
-                "FIRECRAWL_API_KEY=test-firecrawl\n"
+                f"{KEY_NAMES[1]}=fixture-firecrawl-value\n"
                 "API_POOL_PRIORITY=firecrawl,brave\n",
                 encoding="utf-8",
             )
@@ -57,7 +58,7 @@ class TestPublicConfiguration(unittest.TestCase):
     def test_process_environment_precedes_file(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             env_path = Path(temp_dir) / "api-pool.env"
-            env_path.write_text("BRAVE_API_KEY=file-value\n", encoding="utf-8")
+            env_path.write_text(f"{KEY_NAMES[0]}=file-value\n", encoding="utf-8")
             with patch.object(config, "ENV_FILE", env_path), patch.dict(
                 os.environ, {"BRAVE_API_KEY": "process-value"}, clear=True
             ):
@@ -111,7 +112,7 @@ class TestPublicPackageSafety(unittest.TestCase):
             "stop-searxng.cmd": "scripts\\stop.ps1",
             "check-searxng.cmd": "scripts\\check.ps1",
         }
-        installer = (REPO_ROOT / "scripts" / "install.ps1").read_text(encoding="utf-8")
+        installer = (REPO_ROOT / "scripts" / "install_locked.py").read_text(encoding="utf-8")
         for name, target in launchers.items():
             path = REPO_ROOT / name
             self.assertTrue(path.is_file(), name)
@@ -136,28 +137,34 @@ class TestPublicPackageSafety(unittest.TestCase):
         )
         self.assertIn('method: "GET"', deployment)
 
-    def test_installer_and_updater_use_windows_safe_source_archives(self):
+    def test_installer_and_updater_use_locked_artifacts(self):
         installer = (REPO_ROOT / "scripts" / "install.ps1").read_text(encoding="utf-8")
         updater = (REPO_ROOT / "scripts" / "update.ps1").read_text(encoding="utf-8")
-        extractor = REPO_ROOT / "scripts" / "extract-source.py"
+        guarded_install = REPO_ROOT / "scripts" / "install_locked.py"
 
-        self.assertTrue(extractor.is_file())
-        self.assertIn("extract-source.py", installer)
-        self.assertIn("extract-source.py", updater)
-        self.assertIn('Join-Path $Repo "setup.py"', installer)
-        self.assertIn('Join-Path $Repo "requirements.txt"', installer)
-        self.assertIn('Join-Path $Repo "searx\\webapp.py"', installer)
-        self.assertIn('throw "The extracted SearXNG source is incomplete."', installer)
-        self.assertIn('Join-Path $Staging "setup.py"', updater)
-        self.assertIn('Join-Path $Staging "requirements.txt"', updater)
-        self.assertIn('Join-Path $Staging "searx\\webapp.py"', updater)
-        self.assertIn('throw "The extracted SearXNG source is incomplete."', updater)
-        self.assertIn('throw "The extracted SearXNG source is incomplete."', installer)
-        self.assertIn("Move-Item -LiteralPath $Repo -Destination $Backup", updater)
-        self.assertNotIn("git clone", installer.lower())
-        self.assertNotIn("git pull", updater.lower())
-        self.assertNotIn("git checkout", updater.lower())
-        self.assertNotIn("git fetch", updater.lower())
+        self.assertTrue(guarded_install.is_file())
+        self.assertTrue((REPO_ROOT / "scripts" / "extract-source.py").is_file())
+        guarded = guarded_install.read_text(encoding="utf-8")
+        self.assertIn("install_locked.py", installer)
+        self.assertTrue("install_locked.py" in updater or "install.ps1" in updater)
+        self.assertIn("--require-hashes", guarded)
+        self.assertIn("--only-binary", guarded)
+        for script in (installer, updater, guarded):
+            self.assertNotIn("refs/heads/master.zip", script)
+            self.assertNotIn("git clone", script.lower())
+            self.assertNotIn("git pull", script.lower())
+
+        config_root = REPO_ROOT / "config"
+        upstream = json.loads((config_root / "upstream.lock.json").read_text(encoding="utf-8"))
+        self.assertRegex(upstream["commit"], r"^[0-9a-f]{40}$")
+        self.assertRegex(upstream["sha256"], r"^[0-9a-f]{64}$")
+        for version in ("3.11", "3.12"):
+            locked = (config_root / f"requirements-win-{version}.lock").read_text(
+                encoding="utf-8"
+            )
+            for dependency in ("pip", "setuptools", "wheel", "flask"):
+                self.assertRegex(locked.lower(), rf"(?m)^{dependency}==")
+            self.assertRegex(locked, r"--hash=sha256:[0-9a-f]{64}")
 
     def test_health_check_uses_literal_windows_path_lookup(self):
         check = (REPO_ROOT / "scripts" / "check.ps1").read_text(encoding="utf-8")

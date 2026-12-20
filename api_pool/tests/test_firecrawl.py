@@ -20,7 +20,12 @@ class FirecrawlBrokerBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         broker_app.app.testing = True
+        token = "A" * 43
+        read_token = patch("api_pool.auth.read_token", return_value=token)
+        read_token.start()
+        cls.addClassCleanup(read_token.stop)
         cls.client = broker_app.app.test_client()
+        cls.client.environ_base["HTTP_AUTHORIZATION"] = "Bearer " + token
         cls._tmp_db = tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False)
         cls._tmp_db.close()
         cls._old_db_path = config.DB_PATH

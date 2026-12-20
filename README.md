@@ -83,12 +83,11 @@ SearXNG-compatible clients can use the standard JSON search endpoint, for exampl
 http://127.0.0.1:8888/search?q=example&format=json
 ```
 
-Port `8888` supports normal SearXNG HTML and JSON searches. When the API Pool is
-enabled and at least one provider key is configured, **default general/web searches
-use the API Pool first**, then free engines if the API tier returns no results.
-With no API keys, default searches go **directly to free engines** (no failed
-API attempt). Explicit engine selections and other search categories are unaffected.
-Port `8890` remains available as a direct JSON API-first Broker endpoint.
+Port `8888` serves ordinary HTML and JSON searches without credentials. These
+requests use free engines and cannot trigger the API Pool. Send the local Broker
+bearer credential on an `8888` request to opt into API-first general/web routing
+when provider keys are configured. Port `8890` is the authenticated JSON
+gateway. If no provider keys are configured, free search still works.
 
 ## Optional API Pool
 
@@ -111,9 +110,11 @@ PARALLEL_API_KEY=
 API_POOL_PRIORITY=parallel,tavily,brave,firecrawl
 ```
 
-4. Keep normal SearXNG web/JSON clients on `8888`; use `8890` only if you
-   need the Broker's direct JSON endpoint.
-5. Restart SearXNG and any client that caches its endpoint.
+4. Restart SearXNG. If an old Broker is still running, stop it before starting
+   the updated package.
+5. Keep ordinary browsers/clients on `8888` for free search. For API-first,
+   configure an `Authorization: Bearer <credential>` header on `8888` or `8890`.
+   See [locating the credential](api_pool/README.md#local-search-credential).
 
 The Broker starts only while the API Pool is enabled. It listens on
 `http://127.0.0.1:8890`, exposes a SearXNG-compatible search endpoint, and uses
@@ -193,11 +194,7 @@ powershell -ExecutionPolicy Bypass -File "$Root\scripts\update.ps1"
 powershell -ExecutionPolicy Bypass -File "$Root\scripts\register-startup-task.ps1" -Root $Root
 ```
 
-`update.ps1` downloads and validates a fresh upstream SearXNG source ZIP, skips
-Windows-incompatible filenames, and replaces the source only after extraction
-succeeds. The previous source is retained as a timestamped backup. To update this
-repository's Windows scripts, API Pool code, and templates, rerun the installer
-files from the latest Release; existing local configuration is retained.
+`update.ps1` rebuilds the upstream commit and dependencies locked by this Windows release. To upgrade to a newer set, run the installer from a newer release. Your settings and API Pool data are preserved. The installer verifies the upstream ZIP and every Windows wheel before installing. On failure it restores the previous source and virtual environment and attempts to restart a previously running service.
 
 ## Advanced Installation from a Git Clone
 

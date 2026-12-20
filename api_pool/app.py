@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from flask import Flask, jsonify, request
 
 from api_pool import config, state
+from api_pool.auth import authorized_header, ensure_token
 from api_pool.providers import brave, firecrawl, parallel, tavily
 from api_pool.providers.base import get_http_client
 
@@ -369,7 +370,7 @@ def health():
     """Health check endpoint."""
     try:
         count = len(state.get_all_provider_states())
-        return jsonify({"status": "ok", "providers_tracked": count}), 200
+        return jsonify({"status": "ok", "providers_tracked": count, "search_auth": "bearer"}), 200
     except Exception as exc:
         return jsonify({"status": "error", "error": type(exc).__name__}), 500
 
@@ -413,6 +414,9 @@ def search():
     POST is used by the SearXNG engine adapter and also reserves time for
     a free-engine fallback when all API providers have no results.
     """
+    if not authorized_header(request.headers.get("Authorization", "")):
+        return jsonify({"error": "Broker credential required"}), 401, {"WWW-Authenticate": "Bearer"}
+
     if request.method == "GET":
         data = {
             "query": request.args.get("q", ""),
@@ -471,6 +475,9 @@ def search():
 
 def main():
     """Entry point for running the Broker directly."""
+    if config.BROKER_HOST not in ("127.0.0.1", "::1"):
+        raise SystemExit("Broker must bind to a numeric loopback address")
+    ensure_token()
     _configure_logging()
     state.init_db()
 

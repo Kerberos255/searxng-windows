@@ -33,7 +33,10 @@ class TestDefaultSearchRouting(unittest.TestCase):
         cls.engine = _load_engine_module()
 
     def apply(self, query, *, has_api, specific=False, form=None):
-        with patch.object(self.engine, "_broker_has_configured_providers", return_value=has_api) as status:
+        with (
+            patch.object(self.engine, "_client_authorization", return_value="test header"),
+            patch.object(self.engine, "_broker_has_configured_providers", return_value=has_api) as status,
+        ):
             self.engine.apply_default_search_priority(
                 query, types.SimpleNamespace(specific=specific), form or {}
             )
@@ -73,6 +76,13 @@ class TestDefaultSearchRouting(unittest.TestCase):
         status = self.apply(query, has_api=True)
         self.assertEqual(query.names, ["bing", "sogou"])
         status.assert_not_called()
+
+    def test_uncredentialed_explicit_selection_never_keeps_api_pool(self):
+        query = FakeQuery("bing", "api pool")
+        self.engine.apply_default_search_priority(
+            query, types.SimpleNamespace(specific=True), {"engines": "api pool"}
+        )
+        self.assertEqual(query.names, ["bing"])
 
     def test_nonlocal_broker_is_never_contacted(self):
         with patch.object(self.engine, "broker_url", "https://example.org/search"):

@@ -5,7 +5,9 @@ import argparse
 import json
 import os
 import sys
-from urllib.parse import urljoin
+from pathlib import Path
+import re
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -38,9 +40,27 @@ def search(
     if date_before:
         params["date_before"] = date_before
 
+    auth_path = os.environ.get("SEARXNG_BROKER_TOKEN_FILE")
+    headers = {}
+    if auth_path:
+        endpoint = urlsplit(base_url)
+        if (
+            endpoint.scheme != "http" or endpoint.hostname not in ("127.0.0.1", "::1")
+            or endpoint.username is not None or endpoint.password is not None
+            or endpoint.port not in (8888, 8890)
+        ):
+            raise ValueError("Broker credentials require a numeric local search URL on port 8888 or 8890")
+        with Path(auth_path).expanduser().open(encoding="ascii") as handle:
+            credential = handle.read(46).strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", credential):
+            raise ValueError("Broker credential file is malformed")
+        headers["Authorization"] = "Bearer " + credential
+
     response = httpx.get(
         urljoin(base_url, "search"),
         params=params,
+        headers=headers,
+        follow_redirects=False,
         timeout=timeout,
         verify=False,
         trust_env=False,

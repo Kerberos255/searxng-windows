@@ -191,4 +191,5 @@ powershell -ExecutionPolicy Bypass -File <deploy-root>\scripts\apply-windows-pat
 ### Client still uses the old endpoint
 
 Verify the client's configured SearXNG base URL. Use `http://127.0.0.1:8888` for
-ordinary SearXNG, or `http://127.0.0.1:8890` only when the API Pool is enabled.
+ordinary SearXNG. For API-first, enable API Pool and configure the Broker bearer
+header on `http://127.0.0.1:8888` or `http://127.0.0.1:8890`; never include this credential in a URL.

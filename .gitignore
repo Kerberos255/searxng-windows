@@ -12,3 +12,9 @@ api_pool/data/
 *.bak*
 __pycache__/
 *.pyc
+
+# Staged, cache and recovery files created by the locked installer
+.searxng-cache/
+.searxng-transaction/
+.searxng-stage-*/
+.searxng-install.lock

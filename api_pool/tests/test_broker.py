@@ -27,7 +27,12 @@ class BrokerTestBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         broker_app.app.testing = True
+        token = "A" * 43
+        read_token = patch("api_pool.auth.read_token", return_value=token)
+        read_token.start()
+        cls.addClassCleanup(read_token.stop)
         cls.client = broker_app.app.test_client()
+        cls.client.environ_base["HTTP_AUTHORIZATION"] = "Bearer " + token
         # Use a temp file for SQLite (not :memory: - thread-local connections)
         cls._tmp_db = tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False)
         cls._tmp_db.close()
@@ -994,46 +999,7 @@ class TestStartupRecovery(BrokerTestBase):
         self.assertEqual(parallel_state["status"], "quota_exhausted")
 
 
-class TestSearXNGAdapter(unittest.TestCase):
-    """Test: SearXNG api_pool engine uses JSON body (not data) for POST."""
 
-    def setUp(self):
-        self.engine_path = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-            "patches", "api_pool.py",
-        )
-
-    def test_engine_file_uses_json_body(self):
-        """Verify engine source uses params['json'] not params['data']."""
-        with open(self.engine_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        self.assertIn('params["json"]', content)
-        self.assertNotIn('params["data"] = json', content)
-        self.assertNotIn('json.dumps', content)
-
-    @patch.dict("sys.modules", {"searx": MagicMock(), "searx.result_types": MagicMock()})
-    def test_request_function_sets_json(self):
-        """Verify the request() modifies params dict with json key."""
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location(
-            "api_pool_engine_test", self.engine_path
-        )
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["api_pool_engine_test"] = mod
-        spec.loader.exec_module(mod)
-
-        params = {"pageno": 1, "time_range": None, "safesearch": 0, "headers": {}}
-        mod.request("test query", params)
-
-        self.assertIn("json", params)
-        self.assertNotIn("data", params)
-        self.assertEqual(params["json"]["query"], "test query")
-        self.assertEqual(params["method"], "POST")
-        self.assertEqual(params["headers"]["Content-Type"], "application/json")
-
-        # Clean up
-        del sys.modules["api_pool_engine_test"]
 
 
 if __name__ == "__main__":

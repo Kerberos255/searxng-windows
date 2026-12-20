@@ -13,7 +13,10 @@ from api_pool import config
 
 class TestApiFirstBroker(unittest.TestCase):
     def setUp(self):
+        token = "A" * 43
+        self.enterContext(patch("api_pool.auth.read_token", return_value=token))
         self.client = broker.app.test_client()
+        self.client.environ_base["HTTP_AUTHORIZATION"] = "Bearer " + token
 
     def test_post_empty_api_reserves_short_free_fallback(self):
         api_result = {"provider": None, "results": [], "attempts": []}

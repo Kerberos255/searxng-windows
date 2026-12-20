@@ -8,6 +8,9 @@ $InstallRoot = Join-Path $env:RUNNER_TEMP ("searxng smoke with spaces " + [guid]
 $InstallerFolder = Join-Path $env:RUNNER_TEMP ("downloaded installer " + [guid]::NewGuid().ToString("N"))
 $PreviousCI = $env:CI
 $PreviousPath = $env:Path
+$PreviousBrokerTokenFile = $env:SEARXNG_BROKER_TOKEN_FILE
+$env:SEARXNG_BROKER_TOKEN_FILE = Join-Path $InstallerFolder "broker.token"
+$Archive = Join-Path $InstallerFolder "candidate.zip"
 $env:CI = "true"
 
 function Invoke-Launcher {
@@ -69,15 +72,20 @@ function Assert-Settings {
 
 function Invoke-Bootstrap {
     $Launcher = Join-Path $InstallerFolder "install-searxng-windows.cmd"
-    & $Launcher -Root $InstallRoot -RuntimePython $RuntimePython -Ref $Ref
+    & $Launcher -Root $InstallRoot -RuntimePython $RuntimePython -Ref $Ref -PackagePath $Archive -PackageSha256 $PackageHash
     if ($LASTEXITCODE -ne 0) { throw "Downloaded CMD bootstrap failed ($LASTEXITCODE)." }
 }
 
 try {
-    # The extended PR and release gates exercise the downloaded CMD without Git.
-    if ($Extended) { & (Join-Path $PSScriptRoot "use-gitless-path.ps1") -RuntimePython $RuntimePython }
     if ($Ref -notmatch '^[0-9a-fA-F]{40}$') { throw "Smoke tests require an immutable Git SHA." }
     New-Item -ItemType Directory -Force -Path $InstallerFolder | Out-Null
+
+    # Build the exact candidate archive before removing Git from PATH. The tested
+    # launcher must check its digest before extraction or running package code.
+    git archive --format=zip --prefix=searxng-windows/ "--output=$Archive" $Ref
+    if ($LASTEXITCODE -ne 0) { throw "Could not build the exact candidate archive ($Ref)." }
+    $PackageHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash
+    if ($Extended) { & (Join-Path $PSScriptRoot "use-gitless-path.ps1") -RuntimePython $RuntimePython }
 
     # Both installer entry points are fetched from GitHub, not taken from the checkout.
     $BaseUrl = "https://raw.githubusercontent.com/Kerberos255/searxng-windows/$Ref"
@@ -85,6 +93,14 @@ try {
         Invoke-WebRequest -Uri "$BaseUrl/$Name" -OutFile (Join-Path $InstallerFolder $Name) -UseBasicParsing
     }
     Write-Host "GitHub bootstrap downloaded from commit $Ref"
+    $Launcher = Join-Path $InstallerFolder "install-searxng-windows.cmd"
+    $IncorrectHash = ("0" * 64)
+    if ($IncorrectHash -eq $PackageHash) { $IncorrectHash = ("1" * 64) }
+    & $Launcher -Root $InstallRoot -RuntimePython $RuntimePython -Ref $Ref -PackagePath $Archive -PackageSha256 $IncorrectHash
+    if ($LASTEXITCODE -eq 0 -or (Test-Path -LiteralPath $InstallRoot)) {
+        throw "Incorrect candidate ZIP digest was not rejected before installer execution."
+    }
+    Write-Host "PASS bootstrap rejects mismatched package digest before installation"
     Invoke-Bootstrap
 
     $InstalledLauncher = Join-Path $InstallRoot "scripts\start.ps1"
@@ -123,27 +139,41 @@ try {
         & (Join-Path $InstallRoot ".venv\Scripts\python.exe") (Join-Path $PSScriptRoot "assert-api-priority.py") $InstallRoot
         if ($LASTEXITCODE -ne 0) { throw "Web API-first routing verification failed." }
 
-        # No provider keys: the public broker must return the free-search fallback path.
-        $Fallback = Invoke-RestMethod -Uri "http://127.0.0.1:8890/search?q=windows-smoke&format=json&count=1" -TimeoutSec 42
+        # Health stays open; paid-capable broker search requires the local credential.
+        if ($Health.search_auth -ne "bearer") { throw "Broker did not advertise bearer-authenticated search." }
+        $SearchUri = "http://127.0.0.1:8890/search?q=windows-smoke&format=json&count=1"
+        $Rejection = 0
+        try {
+            Invoke-RestMethod -Uri $SearchUri -TimeoutSec 12 | Out-Null
+        } catch {
+            if ($_.Exception.Response) { $Rejection = [int]$_.Exception.Response.StatusCode }
+        }
+        if ($Rejection -ne 401) { throw "Unauthenticated broker search was not rejected with HTTP 401." }
+        $Headers = @{ Authorization = "Bearer " + [IO.File]::ReadAllText($env:SEARXNG_BROKER_TOKEN_FILE).Trim() }
+        $Fallback = Invoke-RestMethod -Uri $SearchUri -Headers $Headers -TimeoutSec 42
         if ($Fallback.fallback_used -ne $true) { throw "API Pool did not activate free search fallback." }
         if ($null -eq $Fallback.results) { throw "API Pool fallback returned no results array." }
         Write-Host "PASS 8888 + 8890, no-key fallback path, and both health checks"
 
-        # Force failure after staged source replacement; previous source must be restored.
+        # Fail at the patch step and require both the old source and old venv to survive.
+        # Mark both with unique files that cannot be supplied by a fresh staged install.
+        $OldSourceMarker = Join-Path $InstallRoot "searxng\ci-restore-marker"
+        $OldVenvMarker = Join-Path $InstallRoot ".venv\ci-restore-marker"
+        $InjectedMarker = Join-Path $InstallRoot "ci-injected-failure"
+        $Marker = [guid]::NewGuid().ToString("N")
+        [IO.File]::WriteAllText($OldSourceMarker, $Marker)
+        [IO.File]::WriteAllText($OldVenvMarker, $Marker)
         $OriginalWebapp = Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $InstallRoot "searxng\searx\webapp.py")
         $PatchPath = Join-Path $InstallRoot "scripts\apply-windows-patch.ps1"
         $PatchContent = [IO.File]::ReadAllText($PatchPath)
         $UpdatePath = Join-Path $InstallRoot "scripts\update.ps1"
-        $UpdateContent = [IO.File]::ReadAllText($UpdatePath)
-        $ArchivePath = Join-Path $InstallRoot "searxng-master.zip"
-        if (![IO.File]::Exists($ArchivePath)) { throw "Cached upstream source archive not found." }
-        $DownloadCommand = 'Invoke-WebRequest -Uri "https://github.com/searxng/searxng/archive/refs/heads/master.zip" -OutFile $DownloadZip -UseBasicParsing'
-        $LocalCommand = 'Copy-Item -LiteralPath (Join-Path $Root "searxng-master.zip") -Destination $DownloadZip -Force'
-        if (!$UpdateContent.Contains($DownloadCommand)) { throw "Update script download command changed." }
-        $TestUpdate = $UpdateContent.Replace($DownloadCommand, $LocalCommand)
         try {
-            [IO.File]::WriteAllText($PatchPath, "Write-Host 'Injected smoke-only update failure'; exit 29")
-            [IO.File]::WriteAllText($UpdatePath, $TestUpdate)
+            $Fault = @'
+param([string]$Root)
+[IO.File]::WriteAllText((Join-Path $Root "ci-injected-failure"), "reached")
+exit 29
+'@
+            [IO.File]::WriteAllText($PatchPath, $Fault, (New-Object Text.UTF8Encoding($false)))
             # Launch independently so child services cannot keep CI's stdout pipe open.
             $UpdateArguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $UpdatePath + '" -Root "' + $InstallRoot + '"'
             $UpdateJob = Start-Process -FilePath "powershell.exe" -ArgumentList $UpdateArguments -WindowStyle Hidden -PassThru
@@ -154,9 +184,12 @@ try {
             $FailureExit = $UpdateJob.ExitCode
         } finally {
             [IO.File]::WriteAllText($PatchPath, $PatchContent, (New-Object Text.UTF8Encoding($false)))
-            [IO.File]::WriteAllText($UpdatePath, $UpdateContent, (New-Object Text.UTF8Encoding($false)))
         }
         if ($FailureExit -eq 0) { throw "Injected update failure unexpectedly succeeded." }
+        if (!(Test-Path -LiteralPath $InjectedMarker)) { throw "Updater did not reach the injected patch failure." }
+        foreach ($Path in @($OldSourceMarker, $OldVenvMarker)) {
+            if ([IO.File]::ReadAllText($Path) -cne $Marker) { throw "Rollback did not restore the prior source and venv." }
+        }
         $AfterWebapp = Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $InstallRoot "searxng\searx\webapp.py")
         if ($AfterWebapp.Hash -ne $OriginalWebapp.Hash) { throw "Failed update did not restore original webapp.py." }
         Assert-Settings $EnabledSettings
@@ -171,6 +204,7 @@ try {
 } finally {
     $env:CI = $PreviousCI
     $env:Path = $PreviousPath
+    $env:SEARXNG_BROKER_TOKEN_FILE = $PreviousBrokerTokenFile
     if ([IO.File]::Exists((Join-Path $InstallRoot "scripts\stop.ps1"))) {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $InstallRoot "scripts\stop.ps1") -Root $InstallRoot
     }

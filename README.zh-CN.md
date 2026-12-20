@@ -77,11 +77,9 @@ http://127.0.0.1:8888
 http://127.0.0.1:8888/search?q=example&format=json
 ```
 
-`8888` 同时提供网页和 JSON 搜索。**启用 API Pool 并配置至少一个有效 API Key**
-后，默认「综合/网页」搜索优先调用 API Pool；API 均无结果时再走免费引擎。
-**未配置 API Key 时直接使用免费引擎**，不会先发一次注定失败的 API 请求。
-手动指定引擎及其他搜索分类不受影响。`8890` 仍可作为独立的 API-first
-JSON 接口。
+`8888` 的网页和 JSON 请求可直接搜索，但不附带本地凭据就只走免费引擎。
+启用 API Pool 并配置服务商 Key 后，附带本地凭据的「综合/网页」请求才优先调用
+API Pool；无有效结果时走免费引擎。`8890` 是需要本地凭据的直接 JSON 接口。
 
 ## 可选 API Pool
 
@@ -103,9 +101,12 @@ PARALLEL_API_KEY=
 API_POOL_PRIORITY=parallel,tavily,brave,firecrawl
 ```
 
-4. 普通网页和 SearXNG JSON 客户端继续使用 `8888`；只有直接调用 Broker JSON
-   接口时才使用 `8890`。
-5. 重启 SearXNG，以及会缓存接口地址的客户端。
+4. 重启 SearXNG。若旧 Broker 还在运行，先停止旧实例。
+5. 普通浏览器和客户端继续用 `8888` 搜索。需要 API 优先时，在支持自定义请求头的
+   客户端给 `8888` 或 `8890` 加上 `Authorization: Bearer <本地凭据>`。
+   首次启动会生成凭据，可通过安装目录下的
+   `.\.venv\Scripts\python.exe .\api_pool\auth.py` 查到文件位置。本地凭据不是服务商 API Key，
+   不要放进网址、日志或共享配置。
 
 Broker 只在 API Pool 启用时启动，监听 `http://127.0.0.1:8890`，提供兼容
 SearXNG 的搜索入口，并按以下顺序执行：
@@ -180,10 +181,7 @@ powershell -ExecutionPolicy Bypass -File "$Root\scripts\update.ps1"
 powershell -ExecutionPolicy Bypass -File "$Root\scripts\register-startup-task.ps1" -Root $Root
 ```
 
-`update.ps1` 会下载并验证最新的上游 SearXNG 源码 ZIP，跳过 Windows 无法创建的
-文件名；只有解压和完整性检查成功后才替换源码，并保留带时间戳的旧源码备份。
-要更新本仓库的 Windows 脚本、API Pool 和配置模板，请重新运行最新 Release 中的
-安装器；已有本地配置会被保留。
+`update.ps1` 重建当前 Windows 版本锁定的上游源码和依赖，不会跟随 `master`。升级到新组合时，重跑新版 Release 的安装器；它会保留现有配置和 API Pool 数据。安装前校验上游压缩包和每个 Windows wheel 的 SHA‑256。更新失败会恢复原源码和虚拟环境；如果服务原先在运行，也会尝试恢复服务。
 
 ## 从 Git 仓库安装
 

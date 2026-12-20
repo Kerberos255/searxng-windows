@@ -53,7 +53,12 @@ class TestQueryRedaction(unittest.TestCase):
 
 class TestRequestBudgets(unittest.TestCase):
     def setUp(self):
+        token = "A" * 43
+        read_token = patch("api_pool.auth.read_token", return_value=token)
+        read_token.start()
+        self.addCleanup(read_token.stop)
         self.client = broker_app.app.test_client()
+        self.client.environ_base["HTTP_AUTHORIZATION"] = "Bearer " + token
 
     def test_gateway_reserves_time_for_free_fallback(self):
         api_result = {"provider": None, "results": [], "attempts": []}

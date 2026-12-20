@@ -125,6 +125,11 @@ if ($ApiPoolEnabled) {
     try {
         $r = Invoke-WebRequest -Uri $BrokerUrl -UseBasicParsing -TimeoutSec 3
         if ($r.StatusCode -eq 200) {
+            $BrokerHealth = $r.Content | ConvertFrom-Json
+            if ($BrokerHealth.search_auth -ne "bearer") {
+                Write-Host "Old API Pool Broker still running. Stop the old instance, then retry."
+                exit 1
+            }
             Write-Host "API Pool Broker is already running: $BrokerUrl"
             $BrokerRunning = $true
         }
@@ -179,7 +184,7 @@ if ($ApiPoolEnabled) {
             }
             try {
                 $r = Invoke-WebRequest -Uri $BrokerUrl -UseBasicParsing -TimeoutSec 1
-                if ($r.StatusCode -eq 200) {
+                if ($r.StatusCode -eq 200 -and ($r.Content | ConvertFrom-Json).search_auth -eq "bearer") {
                     $BrokerReady = $true
                     break
                 }

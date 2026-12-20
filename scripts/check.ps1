@@ -30,6 +30,9 @@ if ($ApiPoolEnabled) {
         Write-Host "Broker health:" $Health.status "providers:" $Health.providers_tracked
         if ($Health.status -ne "ok") { $AllOk = $false }
 
+        if ($Health.search_auth -ne "bearer") {
+            throw "The running Broker does not require search credentials. Stop it and start the updated package."
+        }
         $Status = Invoke-RestMethod -Uri "$BrokerUrl/status" -Method Get -TimeoutSec 5
         Write-Host "API priority:" ($Status.priority_order -join " -> ")
         foreach ($Provider in $Status.providers) {
@@ -59,12 +62,41 @@ try {
 if ($LiveSearch) {
     try {
         $Encoded = [uri]::EscapeDataString("open source metasearch")
+        $Headers = @{}
         if ($ApiPoolEnabled) {
+            $Endpoint = [uri]$BrokerUrl
+            if ($Endpoint.Scheme -ne "http" -or !$Endpoint.IsLoopback -or $Endpoint.UserInfo -or $Endpoint.Host -notin @("127.0.0.1", "[::1]")) {
+                throw "Broker credentials require a numeric HTTP loopback address."
+            }
+            $Python = Join-Path $Root ".venv\Scripts\python.exe"
+            $AuthHelper = Join-Path $Root "api_pool\auth.py"
+            $TokenPath = & $Python -X utf8 $AuthHelper
+            if ($LASTEXITCODE -ne 0 -or !$TokenPath) { throw "Broker credential path unavailable." }
+            $Credential = [IO.File]::ReadAllText($TokenPath).Trim()
+            if ($Credential -cnotmatch '^[A-Za-z0-9_-]{43}$') { throw "Broker credential file is malformed." }
+            $Headers["Authorization"] = "Bearer $Credential"
             $SearchUrl = "$BrokerUrl/search?q=$Encoded&format=json&count=3"
         } else {
             $SearchUrl = "$SearxngUrl/search?q=$Encoded&format=json&categories=general"
         }
-        $Search = Invoke-RestMethod -Uri $SearchUrl -Method Get -TimeoutSec 30
+        if ($ApiPoolEnabled) {
+            # Windows PowerShell 5.1 does not have Invoke-RestMethod -NoProxy.
+            $Request = [System.Net.HttpWebRequest]::Create($SearchUrl)
+            $Request.Proxy = $null
+            $Request.AllowAutoRedirect = $false
+            $Request.Timeout = 30000
+            $Request.ReadWriteTimeout = 30000
+            $Request.Headers["Authorization"] = $Headers["Authorization"]
+            $Reply = $Request.GetResponse()
+            try {
+                if ([int]$Reply.StatusCode -ne 200) { throw "Broker search did not return HTTP 200." }
+                $Reader = New-Object System.IO.StreamReader($Reply.GetResponseStream())
+                try { $Search = $Reader.ReadToEnd() | ConvertFrom-Json }
+                finally { $Reader.Dispose() }
+            } finally { $Reply.Dispose() }
+        } else {
+            $Search = Invoke-RestMethod -Uri $SearchUrl -Method Get -TimeoutSec 30
+        }
         $ResultCount = if ($null -eq $Search.results) { 0 } else { @($Search.results).Count }
         Write-Host "Live search results:" $ResultCount "provider:" $Search.provider "fallback:" $Search.fallback_used
         if ($ResultCount -le 0) { $AllOk = $false }

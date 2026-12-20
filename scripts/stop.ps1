@@ -1,5 +1,6 @@
 param(
-    [string]$Root = "$env:USERPROFILE\Apps\searxng-windows"
+    [string]$Root = "$env:USERPROFILE\Apps\searxng-windows",
+    [switch]$ProbeOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -83,6 +84,11 @@ $Targets = @(
     }
 )
 $TargetPids = @($Targets | ForEach-Object { [int]$_.ProcessId })
+
+if ($ProbeOnly) {
+    if ($TargetPids.Count -gt 0) { exit 10 }
+    exit 0
+}
 
 foreach ($Port in @(8888, 8890)) {
     $Listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue

@@ -8,6 +8,7 @@ from pathlib import Path
 root = Path(sys.argv[1]).resolve()
 source = root / "searxng"
 os.environ["SEARXNG_SETTINGS_PATH"] = str(root / "config" / "settings.yml")
+sys.path.insert(0, str(root))
 sys.path.insert(0, str(source))
 
 from searx import webapp  # noqa: E402

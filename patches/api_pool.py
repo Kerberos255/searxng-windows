@@ -7,8 +7,14 @@ with automatic failover and quota tracking.
 
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from http.client import HTTPConnection
+import json
+from urllib.parse import urlsplit
 from typing import Optional
 
+from flask import has_request_context, request as flask_request
+
+from api_pool.auth import authorized_header, local_http_endpoint
 from searx.result_types import EngineResults
 
 about = {
@@ -21,6 +27,7 @@ about = {
 }
 
 categories = ["general", "web"]
+engine_type = "offline"
 paging = True
 time_range_support = True
 safesearch = True
@@ -35,8 +42,18 @@ max_results: int = 10
 timeout: int = 20
 
 
-def request(query: str, params) -> None:
-    """Create a POST request to the local Broker."""
+def _client_authorization() -> str:
+    if not has_request_context():
+        return ""
+    value = flask_request.headers.get("Authorization", "")
+    return value if authorized_header(value) else ""
+
+
+def search(query: str, params) -> EngineResults:
+    """Use a direct loopback connection; never route credentials via a proxy or redirect."""
+    authorization = _client_authorization()
+    if not authorization or not local_http_endpoint(broker_url):
+        return EngineResults()
     payload = {
         "query": query,
         "pageno": params.get("pageno", 1),
@@ -50,11 +67,19 @@ def request(query: str, params) -> None:
     if params.get("safesearch", 0) > 0:
         payload["safesearch"] = params["safesearch"]
 
-    params["url"] = broker_url
-    params["method"] = "POST"
-    params["headers"]["Content-Type"] = "application/json"
-    params["json"] = payload
-    params["timeout"] = timeout
+    endpoint = urlsplit(broker_url)
+    connection = HTTPConnection(endpoint.hostname, endpoint.port, timeout=timeout)
+    try:
+        connection.request(
+            "POST", endpoint.path or "/search", body=json.dumps(payload).encode("utf-8"),
+            headers={"Authorization": authorization, "Content-Type": "application/json"},
+        )
+        reply = connection.getresponse()
+        if reply.status != 200:
+            return EngineResults()
+        return _map_results(json.loads(reply.read(2 * 1024 * 1024)))
+    finally:
+        connection.close()
 
 
 def _parse_published_date(value):
@@ -77,8 +102,11 @@ def _parse_published_date(value):
 
 def response(resp) -> EngineResults:
     """Process Broker JSON response and return results."""
+    return _map_results(resp.json())
+
+
+def _map_results(data) -> EngineResults:
     res = EngineResults()
-    data = resp.json()
 
     results = data.get("results", [])
 
@@ -104,7 +132,7 @@ def _broker_has_configured_providers() -> bool:
     from urllib.request import ProxyHandler, build_opener
 
     endpoint = urlsplit(broker_url)
-    if endpoint.scheme != "http" or endpoint.hostname not in ("localhost", "127.0.0.1", "::1"):
+    if not local_http_endpoint(broker_url):
         return False
     status_url = urlunsplit((endpoint.scheme, endpoint.netloc, "/status", "", ""))
     try:
@@ -127,6 +155,11 @@ def apply_default_search_priority(search_query, raw_text_query, form) -> None:
 
     Manual !bang and engines= selection must continue to behave as requested.
     """
+    if not _client_authorization():
+        search_query.engineref_list = [
+            ref for ref in search_query.engineref_list if ref.name != "api pool"
+        ]
+        return
     if form.get("engines") or raw_text_query.specific:
         return
     selected_categories = set(search_query.categories)

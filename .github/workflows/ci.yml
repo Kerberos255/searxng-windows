@@ -54,6 +54,7 @@ jobs:
             "skill/scripts/searxng.py"
             "patches/api_pool.py"
             "scripts/extract-source.py"
+            "scripts/install_locked.py"
             "scripts/patch_result_templates.py"
             "scripts/patch_default_search_priority.py"
             "scripts/patch_static_urls.py"
@@ -147,12 +148,14 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Download exact PR installer from GitHub and run CMD bootstrap
+      - name: Verify downloaded bootstrap with digest-checked candidate package
         shell: powershell
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

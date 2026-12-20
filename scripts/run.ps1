@@ -20,6 +20,8 @@ if (![System.IO.File]::Exists($Settings)) {
 }
 
 $env:SEARXNG_SETTINGS_PATH = $Settings
+# The patched local engine imports the same auth helper as the Broker.
+$env:PYTHONPATH = $Root
 $env:PYTHONUTF8 = "1"
 
 if ($ProxyUrl) {

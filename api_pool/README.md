@@ -53,6 +53,34 @@ Provider state is stored locally in `api_pool/data/api_pool.sqlite`. The databas
 contains status and counters only; API keys are never stored in SQLite or returned
 by `/status`.
 
+## Local search credential
+
+The normal Broker launcher creates a per-install bearer credential on first
+start. On Windows, it lives under your current user profile:
+`%LOCALAPPDATA%\SearXNG-Windows\broker\`. In PowerShell, run the following from
+the installation root to show the credential **file path**, not the credential:
+
+```powershell
+.\.venv\Scripts\python.exe .\api_pool\auth.py
+```
+
+Set `Authorization: Bearer <file contents, trimmed>` in a local client's private
+header configuration. This is not a provider key. Never use it in a URL or
+publish the file; do not point credentialed clients at a proxy or remote host.
+The bundled skill's search script reads the file when its path is set via
+`SEARXNG_BROKER_TOKEN_FILE` and refuses non-loopback destinations as well as
+redirects. On the launcher this same optional variable overrides the storage
+path; use a private directory accessible only to the launching Windows account.
+Run both launchers under the same account. This credential does not isolate
+different processes already running with that account's permissions.
+
+Unauthenticated requests to `8888`, including from an ordinary browser, still
+use the free engines. To retain API-first there, configure the same bearer header
+for that origin only. Clients without custom headers can stay on `8888` for free
+search. For all `8890/search` calls (even if no paid keys are configured), a missing
+or invalid credential returns 401; health and status remain read-only and do not
+show the credential.
+
 ## Endpoints
 
 - `GET http://127.0.0.1:8890/health`
@@ -76,8 +104,8 @@ Example request:
 ```
 
 SearXNG-compatible clients should use `http://127.0.0.1:8888` while the API Pool
-is disabled. After enabling the API Pool, point the client at
-`http://127.0.0.1:8890` to use the serial API-first chain. The gateway falls
+is disabled. After enabling the API Pool, credentialed clients can use
+`http://127.0.0.1:8890` for the serial API-first chain. The gateway falls
 back to `SEARXNG_BACKEND_URL` only when the API tier produces no results.
 
 Firecrawl is called in search-only mode (`sources: ["web"]`) without

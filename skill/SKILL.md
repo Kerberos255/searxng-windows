@@ -33,8 +33,10 @@ Proxy is disabled by default. If direct search-engine access times out, pass
 the `outgoing.proxies` block in `config\settings.yml`.
 
 Use `scripts/search.py` in this skill for quick JSON/table search checks. It uses
-ordinary SearXNG on `8888` by default; set `SEARXNG_URL` to `8890` only when the
-API Pool is enabled:
+ordinary SearXNG on `8888` by default. For API-first, use a loopback URL on
+`8888` or `8890` and set `SEARXNG_BROKER_TOKEN_FILE` to the Broker credential file
+path printed by `<deploy-root>\.venv\Scripts\python.exe <deploy-root>\api_pool\auth.py`.
+Never put the credential into the URL. The following example does free search:
 
 ```powershell
 $env:SEARXNG_URL='http://127.0.0.1:8888'
@@ -52,8 +54,10 @@ python <skill-root>\scripts\search.py search "openai" --format json -n 3
 ## Client Integration
 
 SearXNG-compatible clients should use `http://127.0.0.1:8888` by default.
-Only when `config\settings.yml` enables the `api pool` engine should clients that
-need the API-first chain switch to `http://127.0.0.1:8890`.
+When the `api pool` engine is enabled, clients can opt into API-first on
+`http://127.0.0.1:8888` or `http://127.0.0.1:8890` by sending the local
+Broker credential as an `Authorization: Bearer` header. Without this credential,
+`8888` remains free-only and `8890/search` returns HTTP 401.
 
 The standard JSON endpoint is:
 
@@ -66,7 +70,7 @@ http://127.0.0.1:8888/search?q=example&format=json
 With the API Pool disabled, the Broker is not started and clients should query
 ordinary SearXNG directly on port `8888`.
 
-With the API Pool enabled, clients may query the API-first gateway on port `8890`.
+With the API Pool enabled, credentialed clients may query the API-first gateway on port `8890`.
 It tries `Parallel -> Tavily -> Brave -> Firecrawl` serially and returns the first
 non-empty result set. Only when every API provider is unavailable or empty does it
 query the free Bing/Sogou/Qwant/Mojeek engines through SearXNG on port `8888`.
@@ -91,7 +95,8 @@ uses the official `BRAVE_API_KEY`.
 powershell -ExecutionPolicy Bypass -File <deploy-root>\scripts\check.ps1
 ```
 
-2. Confirm actual results, not only HTTP 200. Use `8888` normally and `8890` only while the API Pool is enabled:
+2. Confirm actual results, not only HTTP 200. Use the free `8888` route as below.
+   For API-first use `check.ps1 -LiveSearch` (uses the local credential and may call a paid provider):
 
 ```powershell
 $SearchUrl = 'http://127.0.0.1:8888'
