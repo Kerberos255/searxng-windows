@@ -22,25 +22,64 @@ if (![System.IO.File]::Exists($ApiPoolHelper)) {
     exit 1
 }
 . $ApiPoolHelper
+$IdentityHelper = Join-Path $Root "scripts\process-identity.ps1"
+if (![IO.File]::Exists($IdentityHelper)) {
+    Write-Host "Process identity helper not found: $IdentityHelper"
+    exit 1
+}
+. $IdentityHelper
+try {
+    $WebEndpoint = [uri]$SearxngUrl
+    if ($WebEndpoint.IsLoopback) {
+        $WebProcess = Get-SearxngPortState -Root $Root -Role Web -Port $WebEndpoint.Port
+        if ($WebProcess.State -ne "Owned") {
+            Write-Host "No verified SearXNG process is listening on the Web port for this installation."
+            exit 1
+        }
+    }
+} catch {
+    Write-Host "Could not verify the local SearXNG listener."
+    exit 1
+}
 $ApiPoolEnabled = Test-ApiPoolEnabled -Root $Root
-
+$BrokerReady = $false
 if ($ApiPoolEnabled) {
     try {
-        $Health = Invoke-RestMethod -Uri "$BrokerUrl/health" -Method Get -TimeoutSec 5
-        Write-Host "Broker health:" $Health.status "providers:" $Health.providers_tracked
-        if ($Health.status -ne "ok") { $AllOk = $false }
-
-        if ($Health.search_auth -ne "bearer") {
-            throw "The running Broker does not require search credentials. Stop it and start the updated package."
+        $Endpoint = [uri]$BrokerUrl
+        if ($Endpoint.Scheme -ne "http" -or !$Endpoint.IsLoopback -or $Endpoint.UserInfo -or $Endpoint.Host -notin @("127.0.0.1","[::1]")) {
+            throw "The configured Broker URL is not numeric HTTP loopback."
         }
-        $Status = Invoke-RestMethod -Uri "$BrokerUrl/status" -Method Get -TimeoutSec 5
+        $Broker = Get-SearxngPortState -Root $Root -Role Broker -Port $Endpoint.Port
+        if ($Broker.State -ne "Owned") { throw "No verified API Pool Broker is listening." }
+
+        $BrokerUrl = $BrokerUrl.TrimEnd('/')
+        function Read-BrokerStatus([string]$Address) {
+            # Also used from Windows PowerShell 5.1: no proxy and no redirects.
+            $LocalRequest = [Net.HttpWebRequest]::Create($Address)
+            $LocalRequest.Proxy = $null
+            $LocalRequest.AllowAutoRedirect = $false
+            $LocalRequest.Timeout = 5000
+            $LocalRequest.ReadWriteTimeout = 5000
+            $LocalReply = $LocalRequest.GetResponse()
+            try {
+                if ([int]$LocalReply.StatusCode -ne 200) { throw "Broker endpoint did not return HTTP 200." }
+                $LocalReader = [IO.StreamReader]::new($LocalReply.GetResponseStream())
+                try { $LocalReader.ReadToEnd() | ConvertFrom-Json }
+                finally { $LocalReader.Dispose() }
+            } finally { $LocalReply.Dispose() }
+        }
+
+        $Health = Read-BrokerStatus "$BrokerUrl/health"
+        if ($Health.status -ne "ok" -or $Health.search_auth -ne "bearer") { throw "Broker not ready." }
+        $Status = Read-BrokerStatus "$BrokerUrl/status"
+        $BrokerReady = $true
+        Write-Host "Broker health:" $Health.status "providers:" $Health.providers_tracked
         Write-Host "API priority:" ($Status.priority_order -join " -> ")
         foreach ($Provider in $Status.providers) {
             Write-Host " - $($Provider.provider): configured=$($Provider.configured), status=$($Provider.status)"
         }
     } catch {
-        Write-Host "Broker health check failed:" $_
-        $AllOk = $false
+        Write-Host "No verified API Pool Broker is available; checking free SearXNG."
     }
 } else {
     Write-Host "API Pool is disabled; Broker checks skipped."
@@ -63,7 +102,7 @@ if ($LiveSearch) {
     try {
         $Encoded = [uri]::EscapeDataString("open source metasearch")
         $Headers = @{}
-        if ($ApiPoolEnabled) {
+        if ($BrokerReady) {
             $Endpoint = [uri]$BrokerUrl
             if ($Endpoint.Scheme -ne "http" -or !$Endpoint.IsLoopback -or $Endpoint.UserInfo -or $Endpoint.Host -notin @("127.0.0.1", "[::1]")) {
                 throw "Broker credentials require a numeric HTTP loopback address."
@@ -79,7 +118,9 @@ if ($LiveSearch) {
         } else {
             $SearchUrl = "$SearxngUrl/search?q=$Encoded&format=json&categories=general"
         }
-        if ($ApiPoolEnabled) {
+        if ($BrokerReady) {
+            $Verified = Get-SearxngPortState -Root $Root -Role Broker -Port ([uri]$BrokerUrl).Port
+            if ($Verified.State -ne "Owned") { throw "Broker stopped or port ownership changed; retry the check." }
             # Windows PowerShell 5.1 does not have Invoke-RestMethod -NoProxy.
             $Request = [System.Net.HttpWebRequest]::Create($SearchUrl)
             $Request.Proxy = $null

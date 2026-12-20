@@ -55,6 +55,8 @@ jobs:
             "patches/api_pool.py"
             "scripts/extract-source.py"
             "scripts/install_locked.py"
+            "scripts/probe-api-pool.py"
+            "tests/configure-lifecycle-fixture.py"
             "scripts/patch_result_templates.py"
             "scripts/patch_default_search_priority.py"
             "scripts/patch_static_urls.py"
@@ -96,6 +98,10 @@ jobs:
             .\scripts\install.ps1 -Root $Root -RuntimePython (Join-Path $env:pythonLocation "python.exe")
             if ($LASTEXITCODE -ne 0) { throw "Initial install failed: $LASTEXITCODE" }
             $Settings = Join-Path $Root "config\settings.yml"
+            $Fixture = Join-Path $PWD "tests\configure-lifecycle-fixture.py"
+            $RuntimeVenv = Join-Path $Root ".venv\Scripts\python.exe"
+            & $RuntimeVenv $Fixture $Root
+            if ($LASTEXITCODE -ne 0) { throw "Offline search fixture setup failed." }
             $SavedSettings = [IO.File]::ReadAllText($Settings)
 
             & (Join-Path $Root "start-searxng.cmd")
@@ -107,7 +113,7 @@ jobs:
             & (Join-Path $Root ".venv\Scripts\python.exe") ".\tests\assert-installed-search.py" $Root
             if ($LASTEXITCODE -ne 0) { throw "Result-template verification failed." }
             $Html = Invoke-WebRequest -Uri "http://127.0.0.1:8888/search?q=searxng+windows&format=html" -UseBasicParsing -TimeoutSec 50
-            if ($Html.StatusCode -ne 200 -or $Html.Content -notmatch '<html') { throw "HTML search failed." }
+            if ($Html.StatusCode -ne 200 -or !$Html.Content.Contains('Fixture Offline Bing')) { throw "HTML search failed." }
 
             & (Join-Path $Root "stop-searxng.cmd")
             if ($LASTEXITCODE -ne 0) { throw "Stop launcher failed: $LASTEXITCODE" }

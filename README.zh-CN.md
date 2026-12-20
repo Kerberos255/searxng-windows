@@ -155,17 +155,22 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Apps\searxng-windows\
 日常桌面使用时，直接双击安装目录中的三个文件：
 
 ```text
-start-searxng.cmd   启动 SearXNG 和已启用的 API Pool
-stop-searxng.cmd    停止本地服务
+start-searxng.cmd   启动 SearXNG 和已启用、已配置的 API Pool
+stop-searxng.cmd    停止本安装的 SearXNG 和 API Pool
 check-searxng.cmd   检查服务健康状态（默认不执行实际搜索）
 ```
+
+API Pool 只有在设置中启用且至少配置一家供应商时才启动。未配置或启动失败时，
+SearXNG 仍可使用免费搜索。重复启动不会开启第二份服务；网页端口被其他程序占用时，
+启动器会提示，不会停止那个程序。更改 API Pool 配置后，先双击 `stop-searxng.cmd`，
+再启动。仍可通过 `start.ps1 -EnvFile` 指定自定义配置文件。
 
 对应的命令行操作如下：
 
 ```powershell
 $Root = "$env:USERPROFILE\Apps\searxng-windows"
 
-# 启动 SearXNG；API Pool 启用时也会启动 Broker
+# 启动 SearXNG；API Pool 已启用、已配置时也会启动
 powershell -ExecutionPolicy Bypass -File "$Root\scripts\start.ps1"
 
 # 停止本地服务

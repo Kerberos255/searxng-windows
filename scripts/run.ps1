@@ -1,6 +1,7 @@
 param(
     [string]$Root = "$env:USERPROFILE\Apps\searxng-windows",
-    [string]$ProxyUrl = ""
+    [string]$ProxyUrl = "",
+    [ValidateSet("", "Disabled")][string]$BrokerMode = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,6 +24,7 @@ $env:SEARXNG_SETTINGS_PATH = $Settings
 # The patched local engine imports the same auth helper as the Broker.
 $env:PYTHONPATH = $Root
 $env:PYTHONUTF8 = "1"
+if ($BrokerMode -eq "Disabled") { $env:SEARXNG_WINDOWS_BROKER_DISABLED = "1" }
 
 if ($ProxyUrl) {
     $env:HTTP_PROXY = $ProxyUrl
@@ -33,7 +35,7 @@ if ($ProxyUrl) {
     $env:all_proxy = $ProxyUrl
     $env:NO_PROXY = "127.0.0.1,localhost"
     $env:no_proxy = "127.0.0.1,localhost"
-    Write-Host "Using outbound proxy: $ProxyUrl"
+    Write-Host "Using configured outbound proxy."
 }
 
 Set-Location -LiteralPath $Searxng

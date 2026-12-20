@@ -24,35 +24,49 @@ function Assert-Launch {
     Write-Host "PASS $Name [$Message]"
 }
 
+function Copy-IsolatedScript {
+    param([string]$Name)
+    $Text = [IO.File]::ReadAllText((Join-Path $SourceRoot "scripts\$Name"))
+    $Text = $Text.Replace("8888", [string]$WebPort).Replace("8890", [string]$BrokerPort)
+    if ($Text -match '8888|8890') { throw "Default service port escaped fixture remapping." }
+    [IO.File]::WriteAllText((Join-Path $Fixture "scripts\$Name"), $Text)
+}
+
+# Reserve two different ephemeral ports while selecting them. No application
+# ever binds these test ports; the fake foreground child only writes a marker.
+$PortA = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$PortB = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+try {
+    $PortA.Start(); $PortB.Start()
+    $WebPort = $PortA.LocalEndpoint.Port
+    $BrokerPort = $PortB.LocalEndpoint.Port
+} finally {
+    $PortA.Stop(); $PortB.Stop()
+}
+if ($WebPort -in @(8888, 8890) -or $BrokerPort -in @(8888, 8890)) {
+    throw "Refusing to use default ports in quote fixture."
+}
+
 try {
     New-Item -ItemType Directory -Force -Path (Join-Path $Fixture "scripts"), (Join-Path $Fixture "config") | Out-Null
     foreach ($Name in @("start-searxng.cmd", "check-searxng.cmd", "stop-searxng.cmd")) {
         Copy-Item -LiteralPath (Join-Path $SourceRoot $Name) -Destination (Join-Path $Fixture $Name)
     }
     foreach ($Name in @("start.ps1", "check.ps1", "stop.ps1")) {
-        Copy-Item -LiteralPath (Join-Path $SourceRoot "scripts\$Name") -Destination (Join-Path $Fixture "scripts\$Name")
+        Copy-IsolatedScript $Name
     }
     Assert-Launch "start-searxng.cmd" 1 "API Pool helper not found:"
     Assert-Launch "check-searxng.cmd" 1 "API Pool helper not found:"
-    Assert-Launch "stop-searxng.cmd" 0 "No verified SearXNG or API Pool processes were stopped."
+    Copy-IsolatedScript "process-identity.ps1"
+    Assert-Launch "stop-searxng.cmd" 0 "No verified local SearXNG or API Pool processes found."
 
-    Copy-Item -LiteralPath (Join-Path $SourceRoot "scripts\api-pool.ps1") -Destination (Join-Path $Fixture "scripts\api-pool.ps1")
+    Copy-IsolatedScript "api-pool.ps1"
     [IO.File]::WriteAllText((Join-Path $Fixture "config\settings.yml"), "engines:`r`n  - name: api pool`r`n    disabled: true`r`n")
     $FakeRun = @'
 param([string]$Root)
 [IO.File]::WriteAllText((Join-Path $Root "child-root.txt"), $Root)
 '@
     [IO.File]::WriteAllText((Join-Path $Fixture "scripts\run.ps1"), $FakeRun)
-
-    # Use an unused local port so an existing developer SearXNG at 8888 cannot bypass the child.
-    $Listener = New-Object System.Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
-    $Listener.Start()
-    $UnusedPort = $Listener.LocalEndpoint.Port
-    $Listener.Stop()
-    $StartFile = Join-Path $Fixture "scripts\start.ps1"
-    $StartText = [IO.File]::ReadAllText($StartFile)
-    $StartText = $StartText.Replace("http://127.0.0.1:8888/", "http://127.0.0.1:$UnusedPort/")
-    [IO.File]::WriteAllText($StartFile, $StartText)
 
     # The fake child exits without listening: startup should fail after writing the captured argument.
     Assert-Launch "start-searxng.cmd" 1 "SearXNG did not respond"
@@ -77,7 +91,7 @@ param([string]$Root)
         $Fixture = $BracketFixture
         New-Item -ItemType Directory -Force -Path (Join-Path $Fixture "scripts") | Out-Null
         Copy-Item -LiteralPath (Join-Path $SourceRoot "start-searxng.cmd") -Destination (Join-Path $Fixture "start-searxng.cmd")
-        Copy-Item -LiteralPath (Join-Path $SourceRoot "scripts\start.ps1") -Destination (Join-Path $Fixture "scripts\start.ps1")
+        Copy-IsolatedScript "start.ps1"
         Assert-Launch "start-searxng.cmd" 1 "Unsupported installation directory: square brackets"
         Write-Host "PASS unsupported bracket path reports actionable error."
     } finally {

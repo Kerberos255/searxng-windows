@@ -172,24 +172,39 @@ class TestPublicPackageSafety(unittest.TestCase):
         self.assertIn("[System.IO.File]::Exists($ApiPoolHelper)", check)
         self.assertNotIn("Test-Path $ApiPoolHelper", check)
 
-    def test_lifecycle_scripts_treat_api_pool_as_opt_in(self):
-        start = (REPO_ROOT / "scripts" / "start.ps1").read_text(encoding="utf-8")
-        check = (REPO_ROOT / "scripts" / "check.ps1").read_text(encoding="utf-8")
-        helper = (REPO_ROOT / "scripts" / "api-pool.ps1").read_text(encoding="utf-8")
-        self.assertIn("Test-ApiPoolEnabled", helper)
-        self.assertIn("if ($ApiPoolEnabled)", start)
-        self.assertIn("Broker startup skipped", start)
+    def test_lifecycle_treats_api_pool_as_optional_and_passes_free_mode(self):
+        scripts = REPO_ROOT / "scripts"
+        start = (scripts / "start.ps1").read_text(encoding="utf-8")
+        check = (scripts / "check.ps1").read_text(encoding="utf-8")
+        run = (scripts / "run.ps1").read_text(encoding="utf-8")
+        helper = (scripts / "api-pool.ps1").read_text(encoding="utf-8")
+        probe = (scripts / "probe-api-pool.py").read_text(encoding="utf-8")
+        optional = start.split("function Start-OptionalBroker", 1)[1].split(
+            "function Start-SearxngServices", 1
+        )[0]
+        self.assertLess(optional.index("Test-ApiPoolEnabled"), optional.index("Get-ApiPoolProviderState"))
+        self.assertLess(optional.index('if ($ProbeStatus -ne "Configured")'), optional.index("Start-ManagedWorker"))
+        self.assertIn('("-BrokerMode", "Disabled")', start)
+        self.assertIn('$env:SEARXNG_WINDOWS_BROKER_DISABLED = "1"', run)
+        self.assertIn("probe-api-pool.py", helper)
+        self.assertIn("get_configured_providers", probe)
         self.assertIn("if ($ApiPoolEnabled)", check)
-        self.assertIn("Broker checks skipped", check)
+        self.assertIn('if ($BrokerReady)', check)
+        self.assertIn('$Verified.State -ne "Owned"', check)
+        self.assertIn('$WebProcess.State -ne "Owned"', check)
 
     def test_stop_only_targets_verified_installation_processes(self):
-        stop = (REPO_ROOT / "scripts" / "stop.ps1").read_text(encoding="utf-8")
-        self.assertIn("Test-VerifiedProcess", stop)
-        self.assertIn("$ExpectedBrokerApp", stop)
-        self.assertIn("$VenvPrefix", stop)
-        self.assertIn("$Current.CreationDate -ne $Process.CreationDate", stop)
-        self.assertNotIn("Stop-Process -Id $Listener.OwningProcess", stop)
-        self.assertNotIn("Stop-Process -Id $LauncherPid", stop)
+        scripts = REPO_ROOT / "scripts"
+        stop = (scripts / "stop.ps1").read_text(encoding="utf-8")
+        identity = (scripts / "process-identity.ps1").read_text(encoding="utf-8")
+        self.assertIn("Get-SearxngProcessInventory", stop)
+        self.assertIn("Stop-SearxngOwnedProcess", stop)
+        self.assertIn("Test-SearxngProcessIdentity", identity)
+        self.assertIn("$Current.CreationDate -eq $Target.CreationDate", identity)
+        self.assertIn("GetProcessTimes(process", identity)
+        self.assertIn("OpenProcessToken(process", identity)
+        self.assertIn("TerminateProcess(process", identity)
+        self.assertNotIn("Stop-Process -Id", stop)
 
     def test_health_check_does_not_spend_api_credits_by_default(self):
         check = (REPO_ROOT / "scripts" / "check.ps1").read_text(encoding="utf-8")

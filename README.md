@@ -168,17 +168,24 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Apps\searxng-windows\
 For normal desktop use, double-click these files in the installation directory:
 
 ```text
-start-searxng.cmd   Start SearXNG and the optional API Pool
-stop-searxng.cmd    Stop the local services
+start-searxng.cmd   Start SearXNG and the configured API Pool
+stop-searxng.cmd    Stop this installation’s SearXNG and API Pool
 check-searxng.cmd   Check service health without issuing searches
 ```
+
+API Pool starts only when enabled in `config/settings.yml` and at least one
+provider is configured. If it is not configured or cannot start, SearXNG still
+starts with free search. Starting again does not duplicate running services.
+If another program owns the SearXNG port, the launcher reports the conflict
+and leaves it alone. After changing API Pool settings, run `stop-searxng.cmd`,
+then start again. You can still pass a custom `-EnvFile` to `start.ps1`.
 
 The command-line equivalents are:
 
 ```powershell
 $Root = "$env:USERPROFILE\Apps\searxng-windows"
 
-# Start SearXNG and the optional API Pool when enabled
+# Start SearXNG and the API Pool when configured
 powershell -ExecutionPolicy Bypass -File "$Root\scripts\start.ps1"
 
 # Stop local services

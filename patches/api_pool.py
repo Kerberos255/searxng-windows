@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from http.client import HTTPConnection
 import json
+import os
 from urllib.parse import urlsplit
 from typing import Optional
 
@@ -42,6 +43,11 @@ max_results: int = 10
 timeout: int = 20
 
 
+def _broker_enabled() -> bool:
+    # An explicitly free-only managed process must not touch the Broker.
+    return os.environ.get("SEARXNG_WINDOWS_BROKER_DISABLED") != "1"
+
+
 def _client_authorization() -> str:
     if not has_request_context():
         return ""
@@ -51,6 +57,8 @@ def _client_authorization() -> str:
 
 def search(query: str, params) -> EngineResults:
     """Use a direct loopback connection; never route credentials via a proxy or redirect."""
+    if not _broker_enabled():
+        return EngineResults()
     authorization = _client_authorization()
     if not authorization or not local_http_endpoint(broker_url):
         return EngineResults()
@@ -127,6 +135,8 @@ def _map_results(data) -> EngineResults:
 # Default web searches use the API Pool only if at least one API is configured.
 # Explicit engine/bang choices, as well as non-web categories, are unchanged.
 def _broker_has_configured_providers() -> bool:
+    if not _broker_enabled():
+        return False
     import json
     from urllib.parse import urlsplit, urlunsplit
     from urllib.request import ProxyHandler, build_opener
@@ -155,7 +165,7 @@ def apply_default_search_priority(search_query, raw_text_query, form) -> None:
 
     Manual !bang and engines= selection must continue to behave as requested.
     """
-    if not _client_authorization():
+    if not _broker_enabled() or not _client_authorization():
         search_query.engineref_list = [
             ref for ref in search_query.engineref_list if ref.name != "api pool"
         ]

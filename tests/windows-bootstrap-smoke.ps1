@@ -4,6 +4,7 @@ param(
     [switch]$Extended
 )
 $ErrorActionPreference = "Stop"
+if ($env:GITHUB_ACTIONS -ne "true") { throw "Dedicated hosted runner required." }
 $InstallRoot = Join-Path $env:RUNNER_TEMP ("searxng smoke with spaces " + [guid]::NewGuid().ToString("N"))
 $InstallerFolder = Join-Path $env:RUNNER_TEMP ("downloaded installer " + [guid]::NewGuid().ToString("N"))
 $PreviousCI = $env:CI
@@ -62,6 +63,25 @@ function Assert-PortsClosed {
         }
         if ($Listener) { throw "Service port $Port remains listening after stop." }
     }
+}
+
+function Initialize-SearchFixtures {
+    & (Join-Path $InstallRoot ".venv\Scripts\python.exe") (Join-Path $PSScriptRoot "configure-lifecycle-fixture.py") $InstallRoot
+    if ($LASTEXITCODE -ne 0) { throw "Failed to configure offline fixture." }
+}
+
+function Assert-FreeSearch {
+    $Free = Invoke-RestMethod -Uri "http://127.0.0.1:8888/search?q=lifecycle-test&format=json" -TimeoutSec 15
+    if (@($Free.results | Where-Object { $_.title -eq "Fixture Offline Bing" }).Count -ne 1) {
+        throw "Missing offline free-search result."
+    }
+}
+
+function Get-ListenerId {
+    param([int]$Port)
+    $Found = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+    if ($Found.Count -ne 1 -or $Found[0].LocalAddress -ne "127.0.0.1") { throw "Expected one loopback listener on $Port." }
+    return $Found[0].OwningProcess
 }
 
 function Assert-Settings {
@@ -143,11 +163,14 @@ try {
     $Installed = [IO.File]::ReadAllText($InstalledLauncher).Replace(([string][char]13+[char]10),[string][char]10)
     if ($Installed -cne $Expected) { throw "Bootstrap installed a different commit than the PR." }
 
+    Initialize-SearchFixtures
     $Settings = [IO.File]::ReadAllText((Join-Path $InstallRoot "config\settings.yml"))
     Invoke-Launcher "start-searxng.cmd"
     Invoke-Launcher "check-searxng.cmd"
     Assert-Http "http://127.0.0.1:8888/"
     Assert-SearchRendering
+    Assert-FreeSearch
+    Assert-PortsClosed @(8890)
     Invoke-Launcher "stop-searxng.cmd"
     Assert-PortsClosed @(8888)
     Write-Host "PASS downloaded CMD bootstrap -> installation -> 8888 HTTP 200 -> check -> stop"
@@ -155,9 +178,10 @@ try {
     if ($Extended) {
         Invoke-Bootstrap
         Assert-Settings $Settings
+        Initialize-SearchFixtures
         Write-Host "PASS bootstrap reinstall preserves config"
 
-        # Start both services without requiring paid API keys or spending API credits.
+        # An enabled engine without keys must not start the Broker.
         $SettingsPath = Join-Path $InstallRoot "config\settings.yml"
         $Pattern = '(?m)(- name: api pool\s*\r?\n\s*engine: api_pool\s*\r?\n\s*disabled:\s*)true'
         if ([regex]::Matches($Settings, $Pattern).Count -ne 1) { throw "Expected exactly one disabled API Pool engine." }
@@ -167,6 +191,61 @@ try {
         Invoke-Launcher "check-searxng.cmd"
         Assert-Http "http://127.0.0.1:8888/"
         Assert-SearchRendering
+        Assert-FreeSearch
+        Assert-PortsClosed @(8890)
+        Invoke-Launcher "stop-searxng.cmd"
+        Assert-PortsClosed @(8888, 8890)
+        $TestEnv = Join-Path $InstallRoot "config\api-pool.env"
+        $KeyName = "BRAVE_" + "API_KEY"
+        [IO.File]::WriteAllText($TestEnv, $KeyName + "=synthetic-ci-only" + [Environment]::NewLine)
+        $BrokerRunner = Join-Path $InstallRoot "scripts\run_broker.ps1"
+        $SavedRunner = [IO.File]::ReadAllBytes($BrokerRunner)
+        try {
+            [IO.File]::WriteAllText($BrokerRunner, "exit 23")
+            Invoke-Launcher "start-searxng.cmd"
+            Invoke-Launcher "check-searxng.cmd"
+            Assert-FreeSearch
+            Assert-PortsClosed @(8890)
+            Invoke-Launcher "stop-searxng.cmd"
+            Assert-PortsClosed @(8888, 8890)
+        } finally {
+            [IO.File]::WriteAllBytes($BrokerRunner, $SavedRunner)
+        }
+
+        $ForeignWeb = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 8888)
+        try {
+            $ForeignWeb.Start()
+            & (Join-Path $InstallRoot "start-searxng.cmd")
+            if ($LASTEXITCODE -eq 0 -or $ForeignWeb.Pending() -or (Get-ListenerId 8888) -ne $PID) {
+                throw "Foreign Web port must remain untouched and block startup."
+            }
+            Assert-PortsClosed @(8890)
+        } finally {
+            $ForeignWeb.Stop()
+        }
+
+        $Foreign = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 8890)
+        try {
+            $Foreign.Start()
+            Invoke-Launcher "start-searxng.cmd"
+            Assert-FreeSearch
+            Invoke-Launcher "stop-searxng.cmd"
+            if ($Foreign.Pending() -or (Get-ListenerId 8890) -ne $PID) {
+                throw "Startup, search or stop accessed or displaced the foreign Broker listener."
+            }
+            Assert-PortsClosed @(8888)
+        } finally {
+            $Foreign.Stop()
+        }
+
+        Invoke-Launcher "start-searxng.cmd"
+        Invoke-Launcher "check-searxng.cmd"
+        $WebId = Get-ListenerId 8888
+        $BrokerId = Get-ListenerId 8890
+        Invoke-Launcher "start-searxng.cmd"
+        if ((Get-ListenerId 8888) -ne $WebId -or (Get-ListenerId 8890) -ne $BrokerId) {
+            throw "Repeat start replaced a healthy process."
+        }
         $Health = Invoke-RestMethod -Uri "http://127.0.0.1:8890/health" -TimeoutSec 12
         if ($Health.status -ne "ok") { throw "API Pool broker did not become healthy." }
         # Verify configured/no-key routing with mocked searches (never spends API credits).
@@ -184,10 +263,14 @@ try {
         }
         if ($Rejection -ne 401) { throw "Unauthenticated broker search was not rejected with HTTP 401." }
         $Headers = @{ Authorization = "Bearer " + [IO.File]::ReadAllText($env:SEARXNG_BROKER_TOKEN_FILE).Trim() }
-        $Fallback = Invoke-RestMethod -Uri $SearchUri -Headers $Headers -TimeoutSec 42
+        $Paid = Invoke-RestMethod -Uri $SearchUri -Headers $Headers -TimeoutSec 20
+        if (@($Paid.results | Where-Object { $_.title -eq "Fixture Local Provider" }).Count -ne 1) {
+            throw "Missing synthetic provider result."
+        }
+        $Fallback = Invoke-RestMethod -Uri ($SearchUri.Replace("windows-smoke", "fixture-empty")) -Headers $Headers -TimeoutSec 20
         if ($Fallback.fallback_used -ne $true) { throw "API Pool did not activate free search fallback." }
         if ($null -eq $Fallback.results) { throw "API Pool fallback returned no results array." }
-        Write-Host "PASS 8888 + 8890, no-key fallback path, and both health checks"
+        Write-Host "PASS same healthy listeners, synthetic provider and offline free fallback"
 
         # Fail at the patch step and require both the old source and old venv to survive.
         # Mark both with unique files that cannot be supplied by a fresh staged install.
@@ -224,8 +307,15 @@ exit 29
         Invoke-Launcher "check-searxng.cmd"
         Assert-SearchRendering
         Write-Host "PASS failure-injected update restores source, settings and services"
-        Invoke-Launcher "stop-searxng.cmd"
-        Assert-PortsClosed @(8888, 8890)
+        $Terminal = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 60"' -PassThru
+        try {
+            Invoke-Launcher "stop-searxng.cmd"
+            Assert-PortsClosed @(8888, 8890)
+            if ($Terminal.HasExited) { throw "Stop touched unrelated PowerShell." }
+        } finally {
+            if (!$Terminal.HasExited) { $Terminal.Kill() }
+            $Terminal.Dispose()
+        }
     }
     Write-Host "PASS GitHub bootstrap smoke: $Ref"
 } finally {
