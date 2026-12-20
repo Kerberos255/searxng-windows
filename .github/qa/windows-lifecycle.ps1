@@ -5,8 +5,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     $env:GITHUB_REF -ne 'refs/heads/qa/issue-14-windows') {
     throw 'Only the dedicated GitHub-hosted QA branch can run this fixture.'
 }
-$ExpectedSource = '803020c9fe053caa87e13d9ff185a5064d58a8b1'
-$ExpectedTree = '11aa2313f58476ab8ca3d6a231fa54b28cba4f18'
+$ExpectedSource = '4c50f7cdaab7f501f312ce5fdb68f73ef95f439b'
+$ExpectedTree = '8266a6eaf3397d3353d535fc04efab871fc175ad'
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Stage = Join-Path $env:RUNNER_TEMP ('searxng QA ' + [Guid]::NewGuid().ToString('N'))
 $Source = Join-Path $Stage 'candidate'
@@ -33,6 +33,31 @@ function Wait-Closed {
         Start-Sleep -Milliseconds 250
     }
     throw 'At least one default QA listener is still open.'
+}
+function Assert-PythonSelection {
+    $A=Join-Path $Stage 'runtime choice A'
+    $B=Join-Path $Stage 'runtime choice B'
+    New-Item -ItemType Directory -Path $A,$B | Out-Null
+    $name='qa-python-fixture.cmd'
+    $ending=[Environment]::NewLine
+    [IO.File]::WriteAllText((Join-Path $A $name),('@echo qa-first'+$ending+'@exit /b 0'+$ending))
+    [IO.File]::WriteAllText((Join-Path $B $name),('@echo qa-second'+$ending+'@exit /b 0'+$ending))
+    $prev=$env:Path
+    try {
+        $env:Path="$A;$B;$prev"
+        if(@(Get-Command $name -All -CommandType Application).Count -ne 2){throw 'Expected conflicting Python fixture choices'}
+        $entry=Join-Path $Source 'scripts\install.ps1'
+        $NoInstall=Join-Path $Stage 'resolver must not install'
+        $result=& $entry -Root $NoInstall -RuntimePython $name
+        if($LASTEXITCODE -ne 0 -or ($result -join ' ').Trim() -cne 'qa-first'){throw 'First PATH application not selected'}
+        $result=& $entry -Root $NoInstall -RuntimePython (Join-Path $B $name)
+        if($LASTEXITCODE -ne 0 -or ($result -join ' ').Trim() -cne 'qa-second'){throw 'Explicit Python application not preserved'}
+        $Missing=$false
+        try { & $entry -Root $NoInstall -RuntimePython 'qa-python-fixture-missing.cmd' | Out-Null }
+        catch [Management.Automation.CommandNotFoundException] { $Missing=$true }
+        if(!$Missing -or (Test-Path -LiteralPath $NoInstall)){throw 'Missing runtime did not fail before installation'}
+        Write-Host 'PASS Python precedence with two applications, explicit absolute path, and missing runtime.'
+    } finally { $env:Path=$prev }
 }
 function Read-Local([int]$Port,[string]$Path,[bool]$Authorize=$false,[int]$Expected=200) {
     if($Port -notin $Ports -or !$Path.StartsWith('/') -or $Path.StartsWith('//')) { throw 'Non-fixture request denied' }
@@ -94,9 +119,14 @@ function Update-Process([string]$Name) {
     return $p.ExitCode
 }
 
-if ((& git -C $Repo rev-parse 'HEAD^') -cne $ExpectedSource -or
-    (& git -C $Repo rev-parse "$ExpectedSource^{tree}") -cne $ExpectedTree) {
-    throw 'Unexpected QA branch parent or frozen tree.'
+& git -C $Repo merge-base --is-ancestor $ExpectedSource HEAD
+if ($LASTEXITCODE -ne 0 -or (& git -C $Repo rev-parse "$ExpectedSource^{tree}") -cne $ExpectedTree) {
+    throw 'Unexpected QA branch ancestry or frozen tree.'
+}
+$qaFiles=@('.github/qa/fixture_free.py','.github/qa/fixture_guard.py','.github/qa/units.py',
+           '.github/qa/windows-lifecycle.ps1','.github/workflows/qa-issue14.yml')
+if(Compare-Object $qaFiles @(& git -C $Repo diff --name-only $ExpectedSource HEAD)){
+    throw 'The tested source and workflow checkout must differ only by QA files.'
 }
 Wait-Closed
 New-Item -ItemType Directory -Path $Stage,$Scratch,$Profile | Out-Null
@@ -132,6 +162,7 @@ try {
         [Management.Automation.Language.Parser]::ParseFile($item.FullName,[ref]$tokens,[ref]$errors) | Out-Null
         if($errors.Count){throw ('Invalid PS 5.1 syntax: '+$item.Name)}
     }
+    Assert-PythonSelection
     & (Join-Path $Source 'scripts\build-release.ps1') -Tag 'v0.0.0-qa' -OutputDir $Assets
     if(@(Get-ChildItem -LiteralPath $Assets -File).Count -ne 4){throw 'Unexpected package assets'}
     $manifest=@(Get-Content -LiteralPath (Join-Path $Assets 'SHA256SUMS.txt'))
