@@ -70,6 +70,38 @@ function Assert-Settings {
     if ($Actual -cne $Expected) { throw "Installer or updater unexpectedly changed settings.yml." }
 }
 
+function Invoke-InjectedUpdate {
+    param([string]$UpdatePath)
+    $Info = [Diagnostics.ProcessStartInfo]::new()
+    $Info.FileName = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $Info.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $UpdatePath +
+        '" -Root "' + $InstallRoot + '" -RuntimePython "' + $RuntimePython + '"'
+    $Info.WorkingDirectory = $InstallRoot
+    $Info.UseShellExecute = $false
+    $Info.CreateNoWindow = $true
+    $Info.RedirectStandardOutput = $true
+    $Info.RedirectStandardError = $true
+    $UpdateJob = [Diagnostics.Process]::Start($Info)
+    try {
+        $Stdout = $UpdateJob.StandardOutput.ReadToEndAsync()
+        $Stderr = $UpdateJob.StandardError.ReadToEndAsync()
+        if (!$UpdateJob.WaitForExit(180000)) {
+            $UpdateJob.Kill()
+            throw "Injected update timed out instead of completing rollback."
+        }
+        $ExitCode = $UpdateJob.ExitCode
+        if (!$Stdout.Wait(12000) -or !$Stderr.Wait(12000)) {
+            throw "Injected update did not close its output streams."
+        }
+        if ($null -eq $ExitCode) {
+            throw "Injected update did not return a numeric exit code."
+        }
+        return [int]$ExitCode
+    } finally {
+        $UpdateJob.Dispose()
+    }
+}
+
 function Invoke-Bootstrap {
     $Launcher = Join-Path $InstallerFolder "install-searxng-windows.cmd"
     & $Launcher -Root $InstallRoot -RuntimePython $RuntimePython -Ref $Ref -PackagePath $Archive -PackageSha256 $PackageHash
@@ -174,14 +206,7 @@ param([string]$Root)
 exit 29
 '@
             [IO.File]::WriteAllText($PatchPath, $Fault, (New-Object Text.UTF8Encoding($false)))
-            # Launch independently so child services cannot keep CI's stdout pipe open.
-            $UpdateArguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $UpdatePath + '" -Root "' + $InstallRoot + '"'
-            $UpdateJob = Start-Process -FilePath "powershell.exe" -ArgumentList $UpdateArguments -WindowStyle Hidden -PassThru
-            if (!$UpdateJob.WaitForExit(180000)) {
-                Stop-Process -Id $UpdateJob.Id -Force -ErrorAction SilentlyContinue
-                throw "Injected update timed out instead of completing rollback."
-            }
-            $FailureExit = $UpdateJob.ExitCode
+            $FailureExit = Invoke-InjectedUpdate -UpdatePath $UpdatePath
         } finally {
             [IO.File]::WriteAllText($PatchPath, $PatchContent, (New-Object Text.UTF8Encoding($false)))
         }
