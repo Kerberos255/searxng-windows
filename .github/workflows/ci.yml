@@ -91,9 +91,9 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $Root = Join-Path $env:RUNNER_TEMP "searxng install with spaces"
-          .\tests\use-gitless-path.ps1 -RuntimePython (Get-Command python).Source
+          .\tests\use-gitless-path.ps1 -RuntimePython (Join-Path $env:pythonLocation "python.exe")
           try {
-            .\scripts\install.ps1 -Root $Root -RuntimePython (Get-Command python).Source
+            .\scripts\install.ps1 -Root $Root -RuntimePython (Join-Path $env:pythonLocation "python.exe")
             if ($LASTEXITCODE -ne 0) { throw "Initial install failed: $LASTEXITCODE" }
             $Settings = Join-Path $Root "config\settings.yml"
             $SavedSettings = [IO.File]::ReadAllText($Settings)
@@ -112,12 +112,12 @@ jobs:
             & (Join-Path $Root "stop-searxng.cmd")
             if ($LASTEXITCODE -ne 0) { throw "Stop launcher failed: $LASTEXITCODE" }
 
-            .\scripts\install.ps1 -Root $Root -RuntimePython (Get-Command python).Source
+            .\scripts\install.ps1 -Root $Root -RuntimePython (Join-Path $env:pythonLocation "python.exe")
             if ($LASTEXITCODE -ne 0) { throw "Reinstall failed: $LASTEXITCODE" }
             if ([IO.File]::ReadAllText($Settings) -cne $SavedSettings) {
               throw "Reinstall modified user settings."
             }
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\update.ps1") -Root $Root
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\update.ps1") -Root $Root -RuntimePython (Join-Path $env:pythonLocation "python.exe")
             if ($LASTEXITCODE -ne 0) { throw "Upstream update failed: $LASTEXITCODE" }
             if ([IO.File]::ReadAllText($Settings) -cne $SavedSettings) {
               throw "Upstream update modified user settings."
@@ -162,4 +162,4 @@ jobs:
           RUN_EXTENDED: ${{ matrix.os == 'windows-2025' && matrix.python == '3.12' }}
         run: |
           $ErrorActionPreference = "Stop"
-          .\tests\windows-bootstrap-smoke.ps1 -Ref $env:CANDIDATE_SHA -RuntimePython (Get-Command python).Source -Extended:($env:RUN_EXTENDED -eq 'true')
+          .\tests\windows-bootstrap-smoke.ps1 -Ref $env:CANDIDATE_SHA -RuntimePython (Join-Path $env:pythonLocation "python.exe") -Extended:($env:RUN_EXTENDED -eq 'true')
