@@ -1,0 +1,32 @@
+name: Windows QA for issue 14
+on:
+  push:
+    branches: [qa/issue-14-windows]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    if: github.repository == 'Kerberos255/searxng-windows' && github.ref == 'refs/heads/qa/issue-14-windows'
+    name: "Isolated ${{ matrix.os }} / Python ${{ matrix.python }}"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            python: '3.11'
+          - os: windows-2025
+            python: '3.12'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Validate packaged install, both default listeners and rollback
+        shell: powershell
+        run: .\.github\qa\windows-lifecycle.ps1 -RuntimePython (Get-Command python -CommandType Application).Source
