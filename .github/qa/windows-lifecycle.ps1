@@ -5,8 +5,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     $env:GITHUB_REF -ne 'refs/heads/qa/issue-14-windows') {
     throw 'Only the dedicated GitHub-hosted QA branch can run this fixture.'
 }
-$ExpectedSource = 'e7abacf87f7e4c2f4db40e586d2445e86811273b'
-$ExpectedTree = 'f717160227a542b74f2ef55f6d67b79091c4fb73'
+$ExpectedSource = '2acfa7fe061f91c35f26afc2c290743f37ec4909'
+$ExpectedTree = '54107f6c084331837d68b43d248227515a5c1f9e'
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Stage = Join-Path $env:RUNNER_TEMP ('searxng QA ' + [Guid]::NewGuid().ToString('N'))
 $Source = Join-Path $Stage 'candidate'

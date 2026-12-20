@@ -72,33 +72,35 @@ function Assert-Settings {
 
 function Invoke-InjectedUpdate {
     param([string]$UpdatePath)
+    $Entry = $UpdatePath
+    $WorkDir = $InstallRoot
+    $OutFile = Join-Path $InstallerFolder 'rollback-update.out'
+    $ErrFile = Join-Path $InstallerFolder 'rollback-update.err'
+    $PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    foreach($Path in $PowerShell,$Entry,$WorkDir,$RuntimePython,$OutFile,$ErrFile) {
+        if (![IO.Path]::IsPathRooted($Path) -or $Path -match '[%&|^<>!"\r\n]') { throw 'Unsafe fixture command path' }
+    }
+    # Redirect via disk files, not pipes that restarted server descendants can keep open.
+    $Command = '"' + $PowerShell + '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $Entry +
+        '" -Root "' + $WorkDir + '" -RuntimePython "' + $RuntimePython + '" 1>"' + $OutFile + '" 2>"' + $ErrFile + '"'
     $Info = [Diagnostics.ProcessStartInfo]::new()
-    $Info.FileName = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-    $Info.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $UpdatePath +
-        '" -Root "' + $InstallRoot + '" -RuntimePython "' + $RuntimePython + '"'
-    $Info.WorkingDirectory = $InstallRoot
+    $Info.FileName = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    $Info.Arguments = '/d /s /c "' + $Command + '"'
+    $Info.WorkingDirectory = $WorkDir
     $Info.UseShellExecute = $false
     $Info.CreateNoWindow = $true
-    $Info.RedirectStandardOutput = $true
-    $Info.RedirectStandardError = $true
-    $UpdateJob = [Diagnostics.Process]::Start($Info)
+    $Process = [Diagnostics.Process]::Start($Info)
     try {
-        $Stdout = $UpdateJob.StandardOutput.ReadToEndAsync()
-        $Stderr = $UpdateJob.StandardError.ReadToEndAsync()
-        if (!$UpdateJob.WaitForExit(180000)) {
-            $UpdateJob.Kill()
-            throw "Injected update timed out instead of completing rollback."
+        if (!$Process.WaitForExit(180000)) {
+            $Process.Kill()
+            throw 'Updater timed out.'
         }
-        $ExitCode = $UpdateJob.ExitCode
-        if (!$Stdout.Wait(12000) -or !$Stderr.Wait(12000)) {
-            throw "Injected update did not close its output streams."
-        }
-        if ($null -eq $ExitCode) {
-            throw "Injected update did not return a numeric exit code."
-        }
+        # The cmd bridge returns the updater's numeric exit code as its last command.
+        $ExitCode = $Process.ExitCode
+        if ($null -eq $ExitCode) { throw 'Updater did not return a numeric exit code.' }
         return [int]$ExitCode
     } finally {
-        $UpdateJob.Dispose()
+        $Process.Dispose()
     }
 }
 
